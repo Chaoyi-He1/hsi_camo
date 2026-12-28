@@ -28,8 +28,8 @@ from models.filter_bank import build_filter_bank
 from models.seg_stem import pseudo_rgb, imagenet_normalize, fold_stem
 from third_party.sam2_unet.sam2unet import SAM2UNet, build_hiera_trunk, structure_loss
 
-ARMS = ('raw', 'ec10', 'ec24', 'rgb')
-ARM_PCA = {'ec10': 10, 'ec24': 24}                    # whitened channels of the arm's detector (--pca-channels)
+ARM_PCA = {f'ec{k}': k for k in (1, 3, 4, 7, 10, 15, 20, 24)}   # whitened channels of the arm's detector (--pca-channels)
+ARMS = ('raw', *ARM_PCA, 'rgb')
 
 SAM2UNET_CFG = 'configs/sam2/sam2_hiera_l.yaml'       # pip sam2's SAM2 v1 Hiera-L config (SAM2-UNet uses v1, not 2.1)
 SAM2UNET_CKPT = 'weights/pretrained/sam2_hiera_large.pt'

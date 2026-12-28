@@ -46,7 +46,7 @@ from data_loader.my_dataset import HyperCOD_data
 from data_loader.boxes import boxes_from_mask, expand_box
 from data_loader.roi_crops import (match_rois, pixel_box, place_on_canvas, canvas_to_roi, box_to_canvas, rasterise_box,
                                    seg_collate_fn)
-from models.seg_models import build_front_end, build_seg_model
+from models.seg_models import ARMS, build_front_end, build_seg_model
 from train_eval.train_eval_seg import seg_inputs, paste_back
 from train_eval.seg_metrics import SegMetrics, bootstrap_seg
 
@@ -54,7 +54,7 @@ LEVELS = ['roi_oracle', 'full_oracle', 'full_det']        # spec §8 (a), (b), (
 PAPER_KEYS = ['MAE', 'E_mean', 'S', 'F_adp']              # HyperCOD Table 2 columns; its "E" is taken as mean E (inferred
                                                           # from SAM2-UNet's eval.py, which prints exactly this set)
 BOOT_KEYS = ['S', 'E_mean', 'E_max', 'Fw', 'F_adp', 'MAE', 'IoU']
-ARM_ORDER = ['raw', 'ec10', 'ec24', 'rgb']
+ARM_ORDER = list(ARMS)
 ZS_NAME = 'zs_sam2box_rgb'                                # the zero-shot control's run name (and results folder)
 ZS_MODEL = 'sam2box_zs'                                   # ... and its model label in compare.json
 

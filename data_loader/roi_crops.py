@@ -12,7 +12,8 @@ from data_loader.cube_cache import read_npy_direct, cache_path, default_cache_di
 from data_loader.det_splits import load_det_ids
 from data_loader.my_dataset import HyperCOD_data, scale_block
 
-ARMS = ('raw', 'ec10', 'ec24')          # input arms that have their own Stage-1 detector (and ROI files)
+EC_ARMS = tuple(f'ec{k}' for k in (1, 3, 4, 7, 10, 15, 20, 24))   # the first k voltages of the nested greedy order (= models.seg_models.ARM_PCA)
+ARMS = ('raw',) + EC_ARMS               # input arms that have their own Stage-1 detector (and ROI files)
 SEG_ARMS = ARMS + ('rgb',)              # 'rgb' = pseudo-RGB control; it reuses the raw arm's ROIs
 INDEX_NAME = 'index.json'
 RESIZE_CHUNK = 16                       # channels per F.interpolate call: a 133-band 1680 x 700 crop in fp32 is 0.6 GB
