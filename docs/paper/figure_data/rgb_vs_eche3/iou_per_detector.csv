@@ -1,0 +1,7 @@
+input,training_seed,iou_pred_box,iou_gt_box,objects_found_of_71,images_without_box_of_70
+RGB,42,0.5404,0.7805,49,8
+RGB,1,0.5520,0.7917,47,11
+RGB,2,0.5772,0.7709,48,7
+ECHE-3,42,0.6408,0.8235,52,9
+ECHE-3,1,0.7001,0.8257,56,6
+ECHE-3,2,0.6498,0.8286,56,7
