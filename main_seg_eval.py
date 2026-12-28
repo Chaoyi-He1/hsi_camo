@@ -395,7 +395,7 @@ def check_runs(specs, device):
     for s in specs:
         key = (s['arm'], s['det']['key'])
         if key not in fronts:
-            det_state = None if s['arm'] == 'rgb' else s['det']['det_state']
+            det_state = None if s['arm'] in ('rgb', 'cam') else s['det']['det_state']
             fronts[key] = build_front_end(s['arm'], s['det']['det_args'], s['det']['dataset'], det_state=det_state).to(device).eval()
         model = build_run_model(s, fronts[key], torch.device('cpu'))
         del model
@@ -413,10 +413,12 @@ def main(args):
     # the runs (args only; the weights are loaded per pass) and their detectors
     det_cache = {}
     specs = [load_run(args, run, det_cache) for run in args.runs]
+    assert len({s['arm'] == 'cam' for s in specs}) <= 1, "arm 'cam' reads the RGB frames, the other arms the cubes: evaluate them in separate calls"
     canvases = {s['canvas'] for s in specs}
     assert len(canvases) <= 1, f"runs with different canvases {sorted(canvases)}: the oracle items are shared, evaluate them separately"
     canvas = canvases.pop() if canvases else args.canvas
     if args.zero_shot:
+        assert not any(s['arm'] == 'cam' for s in specs), "the zero-shot control renders its pseudo-RGB from the cube: evaluate it without the 'cam' runs"
         assert ZS_NAME not in args.runs, f"{ZS_NAME} is the zero-shot control's name"
         specs.append(zero_shot_spec(args, canvas, det_cache))
     for s in specs:

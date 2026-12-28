@@ -93,6 +93,7 @@ def load_checkpoint_model(args, run, epoch, device):
     ckpt = torch.load(path, map_location='cpu', weights_only=False)
     a = argparse.Namespace(**{**vars(args), **ckpt['args']})
     a.pretrained, a.resume, a.eval = 'none', path, True
+    a.data_path, a.cache_dir, a.split_file = args.data_path, args.cache_dir, args.split_file   # the frames of this machine, whatever the checkpoint says
     main_det.load_cfg(a)
     # filter_bank_tensors() is split-independent (the band statistics come from the train split's stats file), so one
     # dataset built with the run's own filter settings is enough to rebuild its FilterBank (as in main_det_rois)

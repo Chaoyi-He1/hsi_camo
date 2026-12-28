@@ -61,7 +61,8 @@ def get_args_parser():
                              'zoomnext: ZoomNeXt-B2 (full fine-tune)')
     parser.add_argument('--arm', type=str, default='raw', choices=ARMS,
                         help='input arm: raw (133 standardised bands), ec10 / ec24 (the detector\'s whitened EC readings), '
-                             'rgb (control: ImageNet-normalised pseudo-RGB render, with the raw arm\'s ROIs)')
+                             'rgb (control: ImageNet-normalised pseudo-RGB render, with the raw arm\'s ROIs), '
+                             'cam (the dataset\'s RGB/<id>.jpg, ImageNet-normalised, with the ROIs of an --rgb_images detector)')
     parser.add_argument('--det_ckpt', type=str, default='',
                         help="the arm's Stage-1 detector checkpoint (raw / rgb: weights/raw133_A/model_best, ec10: "
                              "weights/sel10g_clean_A/model_best, ec24: weights/sel24g_clean_A/model_best); the front end is rebuilt "
@@ -152,6 +153,10 @@ def check_arm(arm, det_args):
     '''Spec §9: the detector must be the arm's own (raw / rgb: --raw-bands; ec10 / ec24: --pca-channels 10 / 24 EC readings).'''
     raw = bool(getattr(det_args, 'raw_bands', False))
     k = int(getattr(det_args, 'pca_channels', 0) or 0)
+    cam = bool(getattr(det_args, 'rgb_images', False))
+    assert cam == (arm == 'cam'), f"--arm {arm} got {det_args.name} with rgb_images={cam}: --arm cam and an --rgb_images detector go together"
+    if arm == 'cam':
+        return
     if arm in ('raw', 'rgb'):
         assert raw, f"--arm {arm} needs the --raw-bands detector (raw133_A), got {det_args.name}: raw_bands={raw}, pca_channels={k}"
     else:
@@ -170,9 +175,9 @@ def build_arm_front_end(args, device):
     det_args, det_ckpt = det_args_from_ckpt(args.det_ckpt, args)
     check_arm(args.arm, det_args)
     dataset = HyperCOD_data(split='train', **main_det.dataset_kwargs(det_args))
-    front_end = build_front_end(args.arm, det_args, dataset, det_state=det_ckpt['model'] if args.arm != 'rgb' else None)
+    front_end = build_front_end(args.arm, det_args, dataset, det_state=det_ckpt['model'] if args.arm not in ('rgb', 'cam') else None)
     print(f"arm {args.arm}: front end of {det_args.name} -> {front_end.n_out} channels"
-          + (" (filter bank checked against the detector)" if args.arm != 'rgb' else ''))
+          + (" (filter bank checked against the detector)" if args.arm not in ('rgb', 'cam') else ''))
     return front_end.to(device).eval(), det_args, dataset
 
 
@@ -198,7 +203,8 @@ def fit_arm_rgb_map(front_end, dataset, wavelens, device, n_pixels=2000000, n_it
         valid = batch['valid'][0, 0].to(device) > 0.5                                    # [c, c]
         with torch.autocast(device.type, enabled=False):
             z = front_end(img).float()[0]                                                # [N, c, c]
-        rgb = imagenet_normalize(pseudo_rgb(img, wavelens))[0]                           # [3, c, c]
+        # the camera arm is the normalised RGB image already, so its map is the identity and the stem stays the pretrained one
+        rgb = z if front_end.arm == 'cam' else imagenet_normalize(pseudo_rgb(img, wavelens))[0]   # [3, c, c]
         z, rgb = z[:, valid], rgb[:, valid]                                              # [N, n_valid], [3, n_valid]
         pick = torch.from_numpy(rng.choice(z.shape[1], size=min(per_item, z.shape[1]), replace=False)).to(device)
         zs.append(z[:, pick].T.double().cpu().numpy()); rgbs.append(rgb[:, pick].T.double().cpu().numpy())

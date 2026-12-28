@@ -13,7 +13,7 @@ from data_loader.det_splits import load_det_ids
 from data_loader.my_dataset import HyperCOD_data, scale_block
 
 EC_ARMS = tuple(f'ec{k}' for k in (1, 3, 4, 7, 10, 15, 20, 24))   # the first k voltages of the nested greedy order (= models.seg_models.ARM_PCA)
-ARMS = ('raw',) + EC_ARMS               # input arms that have their own Stage-1 detector (and ROI files)
+ARMS = ('raw',) + EC_ARMS + ('cam',)    # input arms that have their own Stage-1 detector (and ROI files); 'cam' = the dataset's RGB/<id>.jpg
 SEG_ARMS = ARMS + ('rgb',)              # 'rgb' = pseudo-RGB control; it reuses the raw arm's ROIs
 INDEX_NAME = 'index.json'
 RESIZE_CHUNK = 16                       # channels per F.interpolate call: a 133-band 1680 x 700 crop in fp32 is 0.6 GB
@@ -156,11 +156,14 @@ class CropFrames(Dataset.Dataset):
         wins = frame_windows(gt, self.frame_rois[name], self.grow, self.min_side, self.min_area, self.min_cover, name)
         if not wins:
             return []
-        p = cache_path(self.ds.cache_dir, self.ds.split, name)
-        assert os.path.exists(p), f"frame cache {p} missing; build it with python -m data_loader.cube_cache"
-        arr = read_npy_direct(p)                                      # [n_bands, H, W] fp16, one O_DIRECT read
-        assert arr.shape == (self.ds.n_bands, self.ds.H, self.ds.W) and arr.dtype == np.float16, \
-            f"cache {p} has {arr.shape} {arr.dtype}, expected ({self.ds.n_bands}, {self.ds.H}, {self.ds.W}) float16"
+        if self.ds.rgb_images:                                        # arm 'cam': the camera frame, uint8 values (exact in fp16), scale 255
+            arr, scale = self.ds.read_rgb(name).transpose(2, 0, 1).astype(np.float16), 255.0           # [3, H, W]
+        else:
+            p = cache_path(self.ds.cache_dir, self.ds.split, name)
+            assert os.path.exists(p), f"frame cache {p} missing; build it with python -m data_loader.cube_cache"
+            arr, scale = read_npy_direct(p), float(self.ds.scale[name])   # [n_bands, H, W] fp16, one O_DIRECT read
+            assert arr.shape == (self.ds.n_bands, self.ds.H, self.ds.W) and arr.dtype == np.float16, \
+                f"cache {p} has {arr.shape} {arr.dtype}, expected ({self.ds.n_bands}, {self.ds.H}, {self.ds.W}) float16"
         records = []
         for k, w in enumerate(wins):
             x1, y1, x2, y2 = w['window']
@@ -168,7 +171,7 @@ class CropFrames(Dataset.Dataset):
             np.save(os.path.join(self.out_dir, f), np.ascontiguousarray(arr[:, y1:y2, x1:x2]))   # [n_bands, h, w] fp16
             np.save(os.path.join(self.out_dir, g), np.ascontiguousarray(gt[y1:y2, x1:x2]))       # [h, w] bool
             records.append({'file': f, 'gt_file': g, 'frame': name, 'split': self.split, 'kind': w['kind'],
-                            'window': [int(v) for v in w['window']], 'scale': float(self.ds.scale[name]),
+                            'window': [int(v) for v in w['window']], 'scale': scale,
                             'object': w['object'], 'objects': w['objects'], 'rois': w['rois']})
         return records
 
@@ -183,7 +186,8 @@ def build_crop_cache(data_path, out_dir, roi_files, splits=('train', 'val'), gro
     '''
     One-off crop cache for Stage-2 training (spec §3): every train/val frame is read once (O_DIRECT, from the fp16
     frame cache) and cut into object windows and false-positive windows (see frame_windows).
-    roi_files: {arm: {split: path}} with arm in ARMS, from main_det_rois.py (rois_<run>_<split>.json).
+    roi_files: {arm: {split: path}} with arm in ARMS, from main_det_rois.py (rois_<run>_<split>.json). Arm 'cam' stores the
+    camera frames' windows ([3, h, w] uint8 values in fp16, scale 255) instead of the cube's, so it needs a cache of its own.
     split_file: the det_val_ids.json that defines train (251) / val (28) ids (default data_loader/splits/...).
     Writes <out_dir>/<id>_<k>.npy, <out_dir>/<id>_<k>_gt.npy and, last and atomically, <out_dir>/index.json =
       {"band_range", "frame_hw", "grow", "min_side", "min_area", "min_cover", "arms", "roi_files",
@@ -195,6 +199,8 @@ def build_crop_cache(data_path, out_dir, roi_files, splits=('train', 'val'), gro
     '''
     arms = [a for a in ARMS if a in roi_files]
     assert arms and set(roi_files) <= set(ARMS), f"roi_files arms must be in {ARMS}, got {list(roi_files)}"
+    cam = 'cam' in arms
+    assert not cam or arms == ['cam'], f"arm 'cam' (RGB frames) cannot share a crop cache with the cube arms {arms}"
     for arm in arms:
         assert all(s in roi_files[arm] for s in splits), f"roi_files[{arm!r}] lacks splits {[s for s in splits if s not in roi_files[arm]]}"
     cache_dir = cache_dir if cache_dir else default_cache_dir(data_path)
@@ -209,7 +215,7 @@ def build_crop_cache(data_path, out_dir, roi_files, splits=('train', 'val'), gro
         # val frames live in the HyperCOD 'train' directory; norm 'p99' only to get the per-frame scale
         ds = HyperCOD_data(data_path, split='train', ids=train_ids if split == 'train' else val_ids, use_filter=False,
                            norm='p99', crop_size=0, band_range=band_range, filter_norm='none', cache_dir=cache_dir,
-                           out_dtype='float16')
+                           out_dtype='float16', rgb_images=cam)
         frame_hw = [ds.H, ds.W]
         rois = {arm: load_roi_file(roi_files[arm][split], ds.img_name) for arm in arms}
         frame_rois = {name: {arm: rois[arm][name] for arm in arms} for name in ds.img_name}
@@ -376,7 +382,7 @@ class HyperCOD_roi(Dataset.Dataset):
                  canvas=512, scale_aug=(0.75, 1.25), gain_aug=0.05, train=True, seed=None):
         '''
         ROI items for Stage-2 segmentation, read from the crop cache of build_crop_cache.
-        split: 'train' or 'val'; arm: 'raw', 'ec10', 'ec24' or 'rgb' (rgb uses the raw arm's ROIs).
+        split: 'train' or 'val'; arm: 'raw', 'ec<K>', 'cam' or 'rgb' (rgb uses the raw arm's ROIs).
         train=True: one item per object window plus false-positive items = box_mix[2] of the epoch (drawn uniformly
           from the arm's fp ROIs); an object item uses an expanded jittered GT box with probability
           box_mix[0] / (box_mix[0] + box_mix[1]) (5/9) and otherwise one of its matched detector ROIs (fallback:

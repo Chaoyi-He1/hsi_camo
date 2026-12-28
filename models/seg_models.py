@@ -29,7 +29,7 @@ from models.seg_stem import pseudo_rgb, imagenet_normalize, fold_stem
 from third_party.sam2_unet.sam2unet import SAM2UNet, build_hiera_trunk, structure_loss
 
 ARM_PCA = {f'ec{k}': k for k in (1, 3, 4, 7, 10, 15, 20, 24)}   # whitened channels of the arm's detector (--pca-channels)
-ARMS = ('raw', *ARM_PCA, 'rgb')
+ARMS = ('raw', *ARM_PCA, 'cam', 'rgb')                # cam: the dataset's camera JPEG; rgb: pseudo-RGB rendered from the cube
 
 SAM2UNET_CFG = 'configs/sam2/sam2_hiera_l.yaml'       # pip sam2's SAM2 v1 Hiera-L config (SAM2-UNet uses v1, not 2.1)
 SAM2UNET_CKPT = 'weights/pretrained/sam2_hiera_large.pt'
@@ -38,7 +38,8 @@ SAM2UNET_CKPT = 'weights/pretrained/sam2_hiera_large.pt'
 class ArmFrontEnd(nn.Module):
     '''
     The arm's fixed sensor model on the GPU: raw / ec10 / ec24 = the detector's FilterBank (standardised raw bands, or
-    the EC readings whitened to 10 / 24 channels), rgb = the pseudo-RGB render normalised with the ImageNet mean/std.
+    the EC readings whitened to 10 / 24 channels), rgb = the pseudo-RGB render normalised with the ImageNet mean/std,
+    cam = the dataset's own RGB frame (/255, the input of the --rgb_images detectors) normalised the same way.
     Nothing here trains: every parameter is frozen and the module stays in eval mode whatever train() is called with.
     The computation runs in fp32 with autocast off. Under the bf16 autocast of training the whitened channels would
     otherwise be off by up to 0.34 (ec10) / 0.43 (ec24) standardised units on a real window (recon, fb_check.py); in
@@ -54,6 +55,8 @@ class ArmFrontEnd(nn.Module):
             assert wavelens is not None, "the rgb arm needs the band centres (dataset.wavelens)"
             self.wavelens = np.asarray(wavelens, dtype=np.float64)                         # [133] nm
             self.n_out = 3
+        elif arm == 'cam':
+            self.n_out = 3
         else:
             assert fb is not None, f"arm '{arm}' needs its detector's FilterBank"
             self.n_out = fb.n_channels
@@ -66,10 +69,13 @@ class ArmFrontEnd(nn.Module):
         return super(ArmFrontEnd, self).train(False)
 
     def forward(self, x):
-        '''x: [B, 133, h, w] p99-scaled bands, any float dtype -> [B, N, h, w] float32'''
+        '''x: [B, 133, h, w] p99-scaled bands (cam: [B, 3, h, w] RGB / 255), any float dtype -> [B, N, h, w] float32'''
         with torch.autocast(x.device.type, enabled=False):
             x = x.float()                                                                  # [B, 133, h, w]
-            if self.fb is None:
+            if self.arm == 'cam':
+                assert x.shape[1] == 3, f"arm 'cam' takes RGB frames [B, 3, h, w], got {tuple(x.shape)}: a crop cache or test set of cubes?"
+                y = imagenet_normalize(x)                                                  # [B, 3, h, w]
+            elif self.fb is None:
                 y = imagenet_normalize(pseudo_rgb(x, self.wavelens))                       # [B, 3, h, w]
             else:
                 y = self.fb(x)                                                             # [B, N, h, w]
@@ -94,7 +100,7 @@ def check_filter_bank(fb, det_state):
 def build_front_end(arm, det_args, dataset, det_state=None):
     '''
     The arm's front end, rebuilt from its detector's arguments exactly as Stage 1 built it (filter_bank.build_filter_bank).
-      arm        'raw' | 'ec10' | 'ec24' | 'rgb'
+      arm        'raw' | 'ec<K>' | 'cam' | 'rgb'
       det_args   the detector checkpoint's args as a Namespace (main_det_rois.detector_args: parser defaults overlaid
                  with ckpt['args']); rgb uses the raw detector raw133_A (its ROIs; only the band centres matter)
       dataset    a HyperCOD_data built with main_det.dataset_kwargs(det_args): it supplies the band statistics, the EC
@@ -105,13 +111,19 @@ def build_front_end(arm, det_args, dataset, det_state=None):
     assert arm in ARMS, f"arm must be one of {ARMS}, got {arm!r}"
     raw = bool(getattr(det_args, 'raw_bands', False))
     k = int(getattr(det_args, 'pca_channels', 0) or 0)
-    if arm in ('raw', 'rgb'):
+    cam = bool(getattr(det_args, 'rgb_images', False))
+    assert cam == (arm == 'cam'), f"arm '{arm}' and its detector disagree: rgb_images={cam} (arm 'cam' <-> a --rgb_images detector)"
+    if arm == 'cam':
+        pass
+    elif arm in ('raw', 'rgb'):
         assert raw, f"arm '{arm}' needs the raw-band detector (--raw-bands, raw133_A); this detector uses EC readings ({k} whitened channels)"
     else:
         assert not raw, f"arm '{arm}' needs an EC detector; this one is the raw-band detector"
         assert k == ARM_PCA[arm], f"arm '{arm}' needs a detector with --pca-channels {ARM_PCA[arm]}, this one has {k}"
     if arm == 'rgb':
         fe = ArmFrontEnd(arm, wavelens=dataset.wavelens)
+    elif arm == 'cam':
+        fe = ArmFrontEnd(arm)
     else:
         fb, volts = build_filter_bank(det_args, dataset)
         if det_state is not None:
@@ -119,7 +131,7 @@ def build_front_end(arm, det_args, dataset, det_state=None):
         fe = ArmFrontEnd(arm, fb=fb)
         expect = dataset.n_bands if arm == 'raw' else ARM_PCA[arm]
         assert fe.n_out == expect, f"arm '{arm}' front end gives {fe.n_out} channels, expected {expect}"
-    print(f"front end '{arm}': {fe.n_out} channels" + (" (pseudo-RGB, ImageNet-normalised)" if arm == 'rgb' else
+    print(f"front end '{arm}': {fe.n_out} channels" + (" (pseudo-RGB, ImageNet-normalised)" if arm == 'rgb' else " (camera RGB, ImageNet-normalised)" if arm == 'cam' else
                                                       f" (FilterBank {fe.fb.n_readings} readings -> {fe.fb.n_channels} channels)"))
     return fe
 
